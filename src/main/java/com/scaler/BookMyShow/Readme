@@ -1,0 +1,20 @@
+MODEL(Relationship)
+BaseModel-@MappedSuperClass -> it says that this is the super class of all the entity whatever column that you have in MappedSuperclass will be copied to each models and it will also be copied will creating table
+
+City extends BaseModel
+what is the relationship b/w city and thetre??
+--> one to many
+ @OneToMany// what will do, it will create a city foregin key into the Theatre table, basically create the mapping between city table and theatre table
+    private List<Theatre> theatres;
+    also theatre has many audotorium
+
+ Auditorium to show relationship ---> oneToMany
+
+            @ElementCollection used for enum class , it is list of enum this annotation will do bcs these are the list of enum
+            @Enumerated(EnumType.STRING)// it tells this is the enum and data comes string type
+            private List<AuditoriumFeature> auditoriumFeatures;
+
+what is relationship between show and audotorium??
+1 audotorium can have many shows --> @manyToOne
+
+

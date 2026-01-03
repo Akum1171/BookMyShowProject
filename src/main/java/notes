@@ -1,0 +1,449 @@
+spring.jpa.hibernate.ddl-auto => create, update and verify
+create -> everytime we start the application, all the tables are dropped and created again. Loss of data.
+update -> everytime we start the application, it only runs the updated changes. No table drop, hence no loss of data.
+verify -> 3rd party tools to create the tables, verifies if the tables and structures the models or not.
+
+
+
+Autowired
+Repository Demo
+Optional
+
+
+A -> 1 - 10 -> T1 -> Serializable
+B -> 8 - 9 -> booking -> initiate save X
+
+1. Insert Data
+2. Create API -> booking : List<ShowSeatIds>, userId,
+
+
+did seralizable isolation and did pesiststic lock
+
+
+⚠️ Problem:
+Multiple users may try to book the same seat at the same time.
+
+Example:
+User A clicks Book Seat A1
+User B clicks Book Seat A1 at the same millisecond
+
+❌ Without control → double booking
+
+2️⃣ Why NOT synchronized (Very important)
+public synchronized Ticket bookTicket(...)
+
+❌ What synchronized does
+
+Locks the JVM method
+Only one thread at a time can enter
+
+Blocks ALL bookings, even unrelated ones
+
+🚨 Real-world issue
+
+Someone booking in PVR Bangalore blocks booking in INOX Delhi
+This is bad scalability.
+
+✅ Conclusion
+
+synchronized = application-level lock
+
+You need row-level DB lock, not global JVM lock
+
+✔️ Correct thinking by you 👏
+
+3️⃣ Why DB-level locking is required
+
+Databases are:
+
+Shared
+
+Central
+
+Built for concurrency
+
+So we let the database decide who gets the seat.
+
+4️⃣ Understanding this line (CRITICAL)
+@Lock(LockModeType.PESSIMISTIC_WRITE)
+ShowSeat save(ShowSeat seat);
+
+🔒 What PESSIMISTIC_WRITE means
+
+“Once I read this row, nobody else can read/write it until I’m done.”
+
+In SQL terms:
+
+SELECT ... FOR UPDATE
+
+Effect:
+
+Row is locked
+
+Other transactions trying to access the same row:
+
+❌ Wait
+
+❌ Timeout
+
+❌ Fail (depending on config)
+
+This is seat-level locking, not system-level.
+
+5️⃣ Why @Transactional(isolation = SERIALIZABLE)
+@Transactional(isolation = Isolation.SERIALIZABLE)
+
+🧠 SERIALIZABLE = strongest isolation
+
+Guarantees:
+
+No dirty reads
+
+No non-repeatable reads
+
+No phantom reads
+
+Transactions behave as if executed one after another
+
+In booking terms:
+
+Two users can NEVER see the same seat as AVAILABLE simultaneously.
+
+✔️ This prevents race conditions.
+
+⚠️ Tradeoff:
+
+Slower
+
+Less parallelism
+
+But correctness > speed for bookings
+
+6️⃣ Now let’s walk through your method LINE BY LINE
+✳️ Method signature
+public Ticket bookTicket(List<Integer> showSeatIds, int userId)
+
+
+User wants to book multiple seats (group booking).
+
+🔁 Step 1: Availability check
+for(Integer showSeatId : showSeatIds){
+    ShowSeat seat = showSeatRepository.findById(showSeatId).get();
+    if(!seat.getShowSeatStatus().equals(ShowSeatStatus.AVAILABLE)){
+        throw new ShowSeatAlreadyBookedException("Show Seat is booked by someone else");
+    }
+}
+
+What this does
+
+Reads seat rows
+
+Verifies all seats are AVAILABLE
+
+Why this is needed
+
+If even ONE seat is booked → reject entire booking
+
+✔️ Correct business logic
+
+⚠️ But small risk here (we’ll fix later):
+
+Another transaction could lock the seat after this check but before locking
+
+🔐 Step 2: Lock & update seats
+for(Integer showSeatId : showSeatIds){
+    ShowSeat seat = showSeatRepository.findById(showSeatId).get();
+    seat.setShowSeatStatus(ShowSeatStatus.LOCKED);
+    showSeatRepository.save(seat);
+}
+
+What happens internally
+
+findById + save + PESSIMISTIC_WRITE
+
+DB locks each seat row
+
+Status changes from AVAILABLE → LOCKED
+
+Meaning of LOCKED
+
+Temporarily blocked
+
+Payment not done yet
+
+Seat reserved for short time
+
+7️⃣ Why two loops? (Design intent)
+Loop 1 → Validation
+
+“Are all seats available?”
+
+Loop 2 → State change
+
+“Reserve these seats”
+
+This avoids:
+
+Partial booking
+
+Half-updated state
+
+✔️ Correct concept
+❌ But DB calls can be optimized (you noted this)
+
+8️⃣ What happens if TWO users try SAME seat?
+Timeline
+Time	User A	User B
+t1	Reads AVAILABLE	Reads AVAILABLE
+t2	Locks row	Waits
+t3	Updates to LOCKED	Times out / fails
+
+Result:
+
+User A succeeds
+
+User B gets exception
+
+✔️ Exactly what you want
+
+9️⃣ Why PESSIMISTIC_WRITE + SERIALIZABLE together?
+Feature	What it protects
+SERIALIZABLE	Transaction ordering
+PESSIMISTIC_WRITE	Row-level locking
+
+Using both:
+
+Prevents phantom reads
+
+Prevents concurrent updates
+
+Guarantees correctness
+
+This is bank-grade safety.
+
+🔟 Problems / Improvements (Senior-level)
+❌ Issue 1: Too many DB calls
+
+You already noted this.
+
+Fix:
+List<ShowSeat> seats = showSeatRepository.findAllById(showSeatIds);
+
+❌ Issue 2: Lock during validation
+
+Better approach:
+
+Fetch seats with lock
+
+Validate + update in ONE pass
+
+❌ Issue 3: No expiry for LOCKED seats
+
+If user closes browser → seats stay locked forever
+
+✔️ Real systems:
+
+LOCKED expires in 5–10 minutes
+
+Background job unlocks
+
+1️⃣1️⃣ Interview-ready summary (VERY IMPORTANT)
+
+We avoided synchronized because it causes global JVM blocking.
+Instead, we used database-level pessimistic locking with SERIALIZABLE isolation to ensure row-level seat locking.
+This allows parallel bookings for different shows/theaters while preventing double booking of the same seat.
+
+1️⃣2️⃣ Final mental model (remember this)
+
+synchronized → JVM lock ❌
+
+PESSIMISTIC_WRITE → row lock ✅
+
+SERIALIZABLE → transaction safety ✅
+
+LOCKED state → temporary reservation
+
+CONFIRMED state → payment success
+
+If you want next:
+
+✅ Optimized version of this method
+
+✅ How BookMyShow really does it
+
+✅ Pessimistic vs Optimistic locking
+
+✅ Interview Q&A on this exact code
+
+Just tell me 👍
+
+make interview question
+
+Perfect 👍
+Here are INTERVIEW-READY QUESTIONS based exactly on your code, from basic → advanced, with expected answers.
+These are real questions asked for Java / Spring Boot / Backend roles.
+
+🟢 BASIC LEVEL (Understanding)
+1️⃣ Why didn’t you use synchronized for ticket booking?
+
+Expected Answer:
+synchronized blocks all threads at the JVM level. In a booking system, only the same seat should be blocked, not all bookings. Database-level locking allows parallel bookings for different shows or seats.
+
+2️⃣ What problem does this code solve?
+
+Expected Answer:
+It prevents multiple users from booking the same seat concurrently by using transaction isolation and pessimistic locking.
+
+3️⃣ What is the purpose of ShowSeatStatus.LOCKED?
+
+Expected Answer:
+It temporarily reserves a seat while the payment is in progress to prevent others from booking it.
+
+🟡 INTERMEDIATE LEVEL (Spring + JPA)
+4️⃣ What does @Transactional(isolation = Isolation.SERIALIZABLE) do?
+
+Expected Answer:
+It ensures the highest isolation level where transactions behave as if executed sequentially, preventing dirty reads, non-repeatable reads, and phantom reads.
+
+5️⃣ What is @Lock(LockModeType.PESSIMISTIC_WRITE)?
+
+Expected Answer:
+It acquires a database row-level lock (SELECT FOR UPDATE) so no other transaction can read or modify the same row until the current transaction completes.
+
+6️⃣ What happens if two users try to book the same seat at the same time?
+
+Expected Answer:
+The first transaction locks the seat and succeeds. The second transaction waits or fails with an exception, preventing double booking.
+
+7️⃣ Why is pessimistic locking suitable here?
+
+Expected Answer:
+Because conflicts are expected and costly (double booking). Pessimistic locking prevents conflicts before they happen.
+
+🟠 ADVANCED LEVEL (Concurrency & DB)
+8️⃣ Why are availability check and seat locking done in two loops?
+
+Expected Answer:
+First loop validates that all seats are available. Second loop updates seat status to locked. This avoids partial booking when some seats are unavailable.
+
+9️⃣ Is there any flaw in the current implementation?
+
+Expected Answer:
+Yes. Multiple DB calls are made, and there’s a small window between validation and locking. It can be optimized by fetching all seats with locks in a single query.
+
+🔟 What happens if the service crashes after seats are locked?
+
+Expected Answer:
+Seats remain locked indefinitely. A timeout mechanism or scheduled job is needed to release expired locks.
+
+🔴 EXPERT LEVEL (Design & Scalability)
+1️⃣1️⃣ Why not use optimistic locking instead?
+
+Expected Answer:
+Optimistic locking is better when conflicts are rare. In ticket booking, conflicts are common, so pessimistic locking is safer.
+
+1️⃣2️⃣ How would you scale this system for millions of users?
+
+Expected Answer:
+
+Row-level DB locking
+
+Partitioning by show/theater
+
+Lock expiration strategy
+
+Asynchronous payment handling
+
+Caching read-only seat maps
+
+1️⃣3️⃣ What happens under READ_COMMITTED isolation instead of SERIALIZABLE?
+
+Expected Answer:
+Two transactions might see the same seat as available, leading to race conditions and possible double booking.
+
+1️⃣4️⃣ How does this approach allow PVR and INOX bookings simultaneously?
+
+Expected Answer:
+Locks are applied only on specific seat rows, not globally. Different theaters and shows use different rows, so they don’t block each other.
+
+🎬 Scenario
+
+Seat ID = 101
+
+Two users click Book at almost the same time
+
+🧵 Timeline (Transaction-level view)
+TIME ─────────────────────────────────────────────▶
+
+🧍 User A (Txn A)
+BEGIN TRANSACTION
+SELECT seat 101 FOR UPDATE   ← 🔒 LOCK ACQUIRED
+Seat status = AVAILABLE
+UPDATE seat → LOCKED
+(payment processing...)
+COMMIT                      ← 🔓 LOCK RELEASED
+
+🧍 User B (Txn B)
+BEGIN TRANSACTION
+SELECT seat 101 FOR UPDATE   ← ⏳ WAITING (BLOCKED)
+(waiting...)
+(waiting...)
+ERROR / TIMEOUT / STATUS != AVAILABLE
+ROLLBACK
+
+✅ RESULT
+
+User A → Booking proceeds
+
+User B → Fails safely
+
+❌ No double booking
+
+❌ No JVM blocking
+
+❌ No global lock
+
+🧠 VERY IMPORTANT UNDERSTANDING
+❓ Is User B thread blocked in Java?
+
+👉 NO
+
+❓ Where is User B blocked?
+
+👉 Inside the DATABASE LOCK MANAGER
+
+This is why:
+
+App scales horizontally
+
+Multiple app instances still work correctly
+
+🔐 Why SERIALIZABLE + PESSIMISTIC_WRITE is powerful
+Feature	What it guarantees
+SERIALIZABLE	No two transactions see same seat as AVAILABLE
+PESSIMISTIC_WRITE	Only one transaction can lock the row
+
+Together = bank-grade consistency
+
+⚠️ DEADLOCK (Senior-level concept)
+Deadlock scenario
+User A locks Seat 1 → wants Seat 2
+User B locks Seat 2 → wants Seat 1
+
+
+DB detects:
+
+DEADLOCK DETECTED
+→ kills one transaction
+
+✅ Best practice to avoid
+Collections.sort(showSeatIds);
+
+
+Always lock rows in same order.
+
+🎯 Interview one-liner (VERY IMPORTANT)
+
+Pessimistic write locking blocks concurrent access at the database row level, ensuring that once a transaction reads a seat for booking, no other transaction can modify it until the booking completes.
+
+
